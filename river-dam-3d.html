@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>River Dam · 3D Explainer (9:16)</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 30%, #2a3b50, #0b1119 70%);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+  }
+  /* 9:16 vertical frame (YouTube Shorts) */
+  .frame {
+    position: relative;
+    height: min(100vh, 177.78vw);
+    aspect-ratio: 9 / 16;
+    max-width: 100vw;
+    border-radius: 20px;
+    overflow: hidden;
+    container-type: size;
+    background: linear-gradient(180deg, #9fd8ff 0%, #d7f0ff 45%, #f7fcff 100%);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+    user-select: none;
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  .top {
+    position: absolute;
+    top: 4.5cqh;
+    left: 0;
+    right: 0;
+    text-align: center;
+    pointer-events: none;
+  }
+  .kicker {
+    font-size: 3.1cqw;
+    letter-spacing: 0.28em;
+    font-weight: 700;
+    color: #1d7a4a;
+    text-transform: uppercase;
+  }
+  h1 {
+    margin: 1.2cqh 0 0;
+    font-size: 7.4cqw;
+    line-height: 1.05;
+    font-weight: 850;
+    color: #13324a;
+  }
+  .hint {
+    margin: 1cqh 0 0;
+    font-size: 2.8cqw;
+    color: #3d6280;
+  }
+  .caption {
+    position: absolute;
+    left: 6cqw;
+    right: 6cqw;
+    bottom: 21cqh;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.94);
+    color: #13324a;
+    border-radius: 4cqw;
+    padding: 2.4cqh 4cqw;
+    font-size: 4.2cqw;
+    font-weight: 700;
+    box-shadow: 0 1.2cqw 3cqw rgba(19, 50, 74, 0.18);
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .caption.swap { opacity: 0; transform: translateY(6px); }
+  .bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 6cqh;
+    display: flex;
+    justify-content: center;
+  }
+  button#nextBtn {
+    font: inherit;
+    font-size: 5cqw;
+    font-weight: 800;
+    color: #fff;
+    background: linear-gradient(180deg, #2d8cff, #1466de);
+    border: 0;
+    border-radius: 999px;
+    padding: 2.4cqh 9cqw;
+    box-shadow: 0 1.4cqw 3.6cqw rgba(20, 102, 222, 0.4);
+    cursor: pointer;
+    transition: transform 0.15s ease, filter 0.2s ease;
+  }
+  button#nextBtn:hover:not(:disabled) { transform: translateY(-2px); }
+  button#nextBtn:disabled { cursor: default; filter: grayscale(0.35) opacity(0.75); }
+  button#nextBtn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+</style>
+</head>
+<body>
+
+<div class="frame" id="frame">
+  <header class="top">
+    <div class="kicker">How a dam works</div>
+    <h1>Rocks block the river</h1>
+    <p class="hint">Drag to look around</p>
+  </header>
+  <div class="caption" id="caption">Tap “Next Step” to drop the rocks</div>
+  <div class="bottom"><button id="nextBtn" type="button">Next Step</button></div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ---------- Scene constants ---------- */
+const W = 3.0;              // half-width of the cutaway block
+const ZH = 6.5;             // half-length; the valley runs toward the viewer
+const BOTTOM = -3.4;        // bottom of the cutaway
+const RIVER_LEVEL = 0.0;    // normal water level downstream
+const RISE = 0.55;          // how far water backs up behind the dam
+const ROCK_R = 0.5;
+const ROCK_X = [-1.25, 0, 1.25];
+const DROP_DELAY = [0.0, 0.3, 0.6];
+const DROP_START_Y = 7.5;
+const GRAVITY = 16;
+const RISE_START = 2.0;
+const RISE_DUR = 4.2;
+const END_T = 7.0;
+const LEAK_X = [-0.62, 0.62];   // the two gaps between the rocks
+const LEAK_RATE = 110;          // drops per second per gap at full leak
+const MAX_DROPS = 240;
+
+/* ---------- Helpers ---------- */
+const clamp01 = v => Math.min(1, Math.max(0, v));
+const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const easeInOut = t => 0.5 - 0.5 * Math.cos(Math.PI * clamp01(t));
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- Renderer / scene / camera ---------- */
+const frame = document.getElementById('frame');
+const captionEl = document.getElementById('caption');
+const btn = document.getElementById('nextBtn');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+frame.insertBefore(renderer.domElement, frame.firstChild);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, 9 / 16, 0.1, 100);
+camera.position.set(0, 12.5, 18.5);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, -0.6, 1.0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 11;
+controls.maxDistance = 30;
+controls.minPolarAngle = 0.35;
+controls.maxPolarAngle = 1.3;
+controls.update();
+
+function resize() {
+  const w = frame.clientWidth, h = frame.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(frame);
+resize();
+
+/* ---------- Bright explainer lighting ---------- */
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9bc98a, 1.25));
+
+const sun = new THREE.DirectionalLight(0xffffff, 2.1);
+sun.position.set(-5, 12, 7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -9;
+sun.shadow.camera.right = 9;
+sun.shadow.camera.top = 9;
+sun.shadow.camera.bottom = -9;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 40;
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.03;
+scene.add(sun);
+
+const fill = new THREE.DirectionalLight(0xe6f3ff, 0.55);
+fill.position.set(6, 5, -4);
+scene.add(fill);
+
+/* ---------- Valley terrain ---------- */
+// Valley runs along Z. River channel is at the centre (x = 0).
+function surfaceY(x, z) {
+  const ax = Math.abs(x);
+  const b = smooth(0.9, 2.0, ax);                      // 0 in the river, 1 on the banks
+  const hills = 0.24 * Math.sin(x * 0.9 + z * 0.45) + 0.14 * Math.cos(z * 0.8 - x * 0.3);
+  const plateau = 1.0 + hills * smooth(1.8, 2.6, ax);
+  return -0.35 + (plateau + 0.35) * b + 0.03 * Math.sin(z * 2.7) * (1 - b);
+}
+
+const C = {
+  grassA: new THREE.Color('#5fc24f'),
+  grassB: new THREE.Color('#8ddc5c'),
+  grassC: new THREE.Color('#3f9f45'),
+  sand:   new THREE.Color('#e8d59b'),
+  topsoil:new THREE.Color('#8b5a34'),
+  clay:   new THREE.Color('#c27a4d'),
+  rock:   new THREE.Color('#8d8378'),
+  deep:   new THREE.Color('#4f5560'),
+};
+const tmp = new THREE.Color();
+
+function topColor(x, z, y) {
+  const n = 0.5 + 0.5 * Math.sin(x * 3.1 + z * 1.7) * Math.cos(z * 2.3 - x);
+  tmp.copy(C.grassC).lerp(C.grassB, n);
+  tmp.lerp(C.sand, 1 - smooth(0.0, 0.3, y));          // sandy/gravel riverbanks
+  return tmp;
+}
+
+function soilColor(y) {
+  if (y > 0.2) tmp.copy(C.topsoil);
+  else if (y > -1.2) tmp.copy(C.clay);
+  else if (y > -2.4) tmp.copy(C.rock);
+  else tmp.copy(C.deep);
+  tmp.offsetHSL(0, 0, 0.03 * Math.sin(y * 9));        // subtle layer banding
+  return tmp;
+}
+
+function buildBlockGeometry() {
+  const pos = [], col = [], idx = [];
+  const NX = 72, NZ = 104;
+
+  // Top surface (grass, river, banks)
+  for (let i = 0; i <= NX; i++) {
+    const x = -W + (2 * W * i) / NX;
+    for (let j = 0; j <= NZ; j++) {
+      const z = -ZH + (2 * ZH * j) / NZ;
+      const y = surfaceY(x, z);
+      pos.push(x, y, z);
+      const c = topColor(x, z, y);
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i < NX; i++) {
+    for (let j = 0; j < NZ; j++) {
+      const a = i * (NZ + 1) + j, b = (i + 1) * (NZ + 1) + j;
+      const d = a + 1, c = b + 1;
+      idx.push(a, d, b, b, d, c);
+    }
+  }
+
+  // Cutaway walls: exposed soil layers under a grass rim
+  const R = 12;
+  const addWall = pts => {
+    const start = pos.length / 3;
+    pts.forEach(([x, z]) => {
+      const yt = surfaceY(x, z);
+      for (let r = 0; r <= R; r++) {
+        const y = yt + (BOTTOM - yt) * (r / R);
+        pos.push(x, y, z);
+        const c = r <= 1 ? C.grassC : soilColor(y);
+        col.push(c.r, c.g, c.b);
+      }
+    });
+    const rows = R + 1;
+    for (let k = 0; k < pts.length - 1; k++) {
+      for (let r = 0; r < R; r++) {
+        const a = start + k * rows + r, b = start + (k + 1) * rows + r;
+        idx.push(a, b, b + 1, a, b + 1, a + 1);
+      }
+    }
+  };
+  const line = (x0, z0, x1, z1, N = 40) =>
+    Array.from({ length: N + 1 }, (_, i) => [x0 + (x1 - x0) * i / N, z0 + (z1 - z0) * i / N]);
+  addWall(line(-W, ZH, W, ZH));     // front (facing viewer)
+  addWall(line(W, -ZH, -W, -ZH));   // back
+  addWall(line(-W, -ZH, -W, ZH));   // left
+  addWall(line(W, ZH, W, -ZH));     // right
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const terrain = new THREE.Mesh(
+  buildBlockGeometry(),
+  new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0, side: THREE.DoubleSide })
+);
+terrain.castShadow = true;
+terrain.receiveShadow = true;
+scene.add(terrain);
+
+// Cream display plinth under the cutaway
+const plinth = new THREE.Mesh(
+  new THREE.BoxGeometry(2 * W + 0.5, 0.35, 2 * ZH + 0.5),
+  new THREE.MeshStandardMaterial({ color: 0xf4f1e8, roughness: 0.95 })
+);
+plinth.position.y = BOTTOM - 0.175;
+plinth.receiveShadow = true;
+scene.add(plinth);
+
+/* ---------- Water ---------- */
+const WATER_HALF_X = 1.9;
+const waterGeo = new THREE.PlaneGeometry(WATER_HALF_X * 2, ZH * 2, 24, 96);
+waterGeo.rotateX(-Math.PI / 2);                       // lie flat, long axis along Z
+const wPos = waterGeo.attributes.position;
+const baseX = new Float32Array(wPos.count);
+const baseZ = new Float32Array(wPos.count);
+for (let i = 0; i < wPos.count; i++) { baseX[i] = wPos.getX(i); baseZ[i] = wPos.getZ(i); }
+
+function makeWaterTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 512;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, '#2b8fe8');
+  grad.addColorStop(1, '#49b6ff');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 512);
+  g.strokeStyle = 'rgba(255,255,255,0.55)';
+  g.lineCap = 'round';
+  for (let i = 0; i < 46; i++) {
+    const x = Math.random() * 256, y = Math.random() * 512, len = 14 + Math.random() * 34;
+    g.lineWidth = 2 + Math.random() * 3;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x - 4, y + len * 0.5, x + 2, y + len);   // vertical streaks = flow
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.repeat.set(1, 3);
+  return t;
+}
+const waterTex = makeWaterTexture();
+const water = new THREE.Mesh(
+  waterGeo,
+  new THREE.MeshStandardMaterial({
+    color: 0xffffff, map: waterTex, roughness: 0.15, metalness: 0,
+    transparent: true, opacity: 0.93,
+    emissive: 0x0a3c78, emissiveIntensity: 0.25,
+  })
+);
+water.receiveShadow = true;
+scene.add(water);
+
+// Water is level downstream and backs up behind (upstream of, z < 0) the dam
+const upstreamMask = z => smooth(0.7, -0.2, z);
+function updateWater(t, rise) {
+  for (let i = 0; i < wPos.count; i++) {
+    const x = baseX[i], z = baseZ[i];
+    const level = RIVER_LEVEL + RISE * rise * upstreamMask(z);
+    const wave = 0.018 * Math.sin(x * 4.1 + t * 2.1) * Math.cos(z * 2.7 - t * 1.5);
+    wPos.setY(i, level + wave);
+  }
+  wPos.needsUpdate = true;
+  waterGeo.computeVertexNormals();
+}
+
+/* ---------- Boulders ---------- */
+const rockGeo = new THREE.IcosahedronGeometry(ROCK_R, 3);
+{
+  const p = rockGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const f = 0.86 + 0.16 * Math.sin(x * 6.1 + y * 4.3) * Math.cos(z * 5.2 - x * 2.1) + 0.05 * Math.sin(y * 11 + z * 3);
+    p.setXYZ(i, x * f, y * f * 0.85, z * f);   // deterministic in position, so seams match
+  }
+  rockGeo.computeVertexNormals();
+}
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x8e959d, roughness: 0.9, metalness: 0.02, flatShading: true });
+
+const rocks = ROCK_X.map((x, i) => {
+  const mesh = new THREE.Mesh(rockGeo, rockMat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.visible = false;
+  scene.add(mesh);
+  return {
+    mesh, x, z: 0,
+    rest: surfaceY(x, 0) + 0.45,        // sits on the riverbed
+    delay: DROP_DELAY[i],
+    y: DROP_START_Y, vy: 0,
+    wx: 0, wz: 0,
+    started: false, settled: false,
+  };
+});
+
+function resetRocks() {
+  rocks.forEach(r => {
+    r.y = DROP_START_Y;
+    r.vy = 0;
+    r.started = false;
+    r.settled = false;
+    r.wx = rnd(1, 2.2) * (Math.random() < 0.5 ? -1 : 1);
+    r.wz = rnd(0.6, 1.6);
+    r.mesh.visible = false;
+    r.mesh.rotation.set(0, 0, 0);
+    r.mesh.position.set(r.x, r.y, r.z);
+  });
+}
+
+/* ---------- Splash rings on impact ---------- */
+const ringGeo = new THREE.RingGeometry(0.82, 1, 48);
+ringGeo.rotateX(-Math.PI / 2);
+const rings = Array.from({ length: 8 }, () => {
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 0, depthWrite: false,
+  }));
+  m.visible = false;
+  scene.add(m);
+  return { m, life: 0 };
+});
+let ringCursor = 0;
+function spawnRing(x, z) {
+  const r = rings[ringCursor++ % rings.length];
+  r.m.position.set(x, 0.06, z);
+  r.life = 0;
+  r.m.visible = true;
+}
+function updateRings(dt) {
+  for (const r of rings) {
+    if (!r.m.visible) continue;
+    r.life += dt;
+    const p = r.life / 0.9;
+    if (p >= 1) { r.m.visible = false; continue; }
+    r.m.scale.setScalar(0.4 + p * 2.4);
+    r.m.material.opacity = 0.9 * (1 - p);
+  }
+}
+
+/* ---------- Leaking streams through the gaps ---------- */
+const dropMesh = new THREE.InstancedMesh(
+  new THREE.SphereGeometry(0.06, 10, 8),
+  new THREE.MeshStandardMaterial({ color: 0xeaf8ff, emissive: 0x7fd0ff, emissiveIntensity: 0.9, roughness: 0.15 }),
+  MAX_DROPS
+);
+dropMesh.frustumCulled = false;
+scene.add(dropMesh);
+
+const drops = Array.from({ length: MAX_DROPS }, () => ({
+  alive: false, life: 0, p: new THREE.Vector3(), v: new THREE.Vector3(),
+}));
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+for (let i = 0; i < MAX_DROPS; i++) dropMesh.setMatrixAt(i, ZERO);
+dropMesh.instanceMatrix.needsUpdate = true;
+
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+const _d = new THREE.Vector3(), _Z = new THREE.Vector3(0, 0, 1);
+let dropCursor = 0;
+const leakAcc = LEAK_X.map(() => 0);
+
+function spawnDrop(x, rise) {
+  for (let n = 0; n < MAX_DROPS; n++) {
+    const i = (dropCursor + n) % MAX_DROPS;
+    const d = drops[i];
+    if (d.alive) continue;
+    dropCursor = i + 1;
+    d.alive = true;
+    d.life = 2.2;
+    const upLevel = RISE * rise * upstreamMask(-0.2);
+    d.p.set(x + rnd(-0.06, 0.06), rnd(-0.15, Math.max(0, upLevel - 0.05)), rnd(-0.4, -0.1));
+    d.v.set(rnd(-0.08, 0.08), rnd(0, 0.25), rnd(1.1, 1.7));
+    return;
+  }
+}
+
+function updateDrops(dt, leak, rise) {
+  if (leak > 0) {
+    LEAK_X.forEach((x, s) => {
+      leakAcc[s] += LEAK_RATE * leak * dt;
+      while (leakAcc[s] >= 1) { leakAcc[s] -= 1; spawnDrop(x, rise); }
+    });
+  }
+  for (let i = 0; i < MAX_DROPS; i++) {
+    const d = drops[i];
+    if (!d.alive) continue;
+    d.life -= dt;
+    d.v.y -= 9.8 * dt;
+    d.p.addScaledVector(d.v, dt);
+    if (d.life <= 0 || (d.p.z > 0.5 && d.p.y < RIVER_LEVEL - 0.05)) {
+      d.alive = false;
+      dropMesh.setMatrixAt(i, ZERO);
+      continue;
+    }
+    const sp = d.v.length();
+    _q.setFromUnitVectors(_Z, _d.copy(d.v).multiplyScalar(1 / sp));
+    _m.compose(d.p, _q, _s.set(0.9, 0.9, 1 + sp * 0.6));   // stretched along flow
+    dropMesh.setMatrixAt(i, _m);
+  }
+  dropMesh.instanceMatrix.needsUpdate = true;
+}
+
+/* ---------- Timeline: one click plays the whole sequence ---------- */
+let running = false;     // a sequence has been started
+let finished = false;    // sequence has completed (streams keep leaking)
+let simT = 0;            // seconds since Next Step was clicked
+let lastStage = -2;
+
+const IDLE_CAPTION = 'Tap “Next Step” to drop the rocks';
+const STAGE_CAPTIONS = [
+  'Step 1 · Three boulders drop into the river',
+  'Step 2 · Water backs up behind the rocks',
+  'Step 3 · Water seeps through the gaps',
+];
+
+function resetSequence() {
+  simT = 0;
+  running = false;
+  finished = false;
+  resetRocks();
+  for (let i = 0; i < MAX_DROPS; i++) { drops[i].alive = false; dropMesh.setMatrixAt(i, ZERO); }
+  dropMesh.instanceMatrix.needsUpdate = true;
+  rings.forEach(r => { r.m.visible = false; });
+  lastStage = -2;
+}
+
+function setCaption(stage) {
+  if (stage === lastStage) return;
+  lastStage = stage;
+  captionEl.classList.add('swap');
+  setTimeout(() => {
+    captionEl.textContent = stage < 0 ? IDLE_CAPTION : STAGE_CAPTIONS[stage];
+    captionEl.classList.remove('swap');
+  }, 180);
+}
+
+btn.addEventListener('click', () => {
+  if (running && !finished) return;
+  resetSequence();
+  running = true;
+  btn.disabled = true;
+  btn.textContent = 'Playing…';
+});
+
+resetSequence();
+
+/* ---------- Main loop ---------- */
+const clock = new THREE.Clock();
+const waterTexBase = waterTex;
+
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  if (running && !finished) {
+    simT += dt;
+    if (simT >= END_T) {
+      finished = true;
+      btn.disabled = false;
+      btn.textContent = 'Replay';
+    }
+  }
+
+  // Rock drops with gravity, bounce and spin
+  for (const r of rocks) {
+    if (!r.started) {
+      if (running && simT >= r.delay) { r.started = true; r.mesh.visible = true; }
+      else continue;
+    }
+    if (r.settled) continue;
+    r.vy -= GRAVITY * dt;
+    r.y += r.vy * dt;
+    r.mesh.rotation.x += r.wx * dt;
+    r.mesh.rotation.z += r.wz * dt;
+    if (r.y <= r.rest) {
+      r.y = r.rest;
+      if (r.vy < -1.5) {
+        r.vy = -r.vy * 0.22;
+        r.wx *= 0.4;
+        r.wz *= 0.4;
+        spawnRing(r.x, r.z);
+      } else {
+        r.vy = 0;
+        r.settled = true;
+        r.wx = r.wz = 0;
+      }
+    }
+    r.mesh.position.set(r.x, r.y, r.z);
+  }
+
+  // Water backs up after the rocks land
+  const riseP = clamp01((simT - RISE_START) / RISE_DUR);
+  const rise = easeInOut(riseP);
+  const leak = smooth(0.1, 0.7, rise);
+  updateWater(t, rise);
+  updateDrops(dt, leak, rise);
+  updateRings(dt);
+
+  waterTexBase.offset.y -= dt * 0.35;      // river flow animation
+
+  const stage = !running ? -1 : (simT < RISE_START ? 0 : (rise < 0.3 ? 1 : 2));
+  setCaption(stage);
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+tick();
+</script>
+</body>
+</html>
